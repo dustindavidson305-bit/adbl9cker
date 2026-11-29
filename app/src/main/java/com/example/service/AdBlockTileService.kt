@@ -53,9 +53,16 @@ class AdBlockTileService : TileService() {
 
     private fun refreshTile() {
         val tile = qsTile ?: return
-        val active = AdBlockRepository.state.value.isVpnActive
-        tile.state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        val state = AdBlockRepository.state.value
+        tile.state = if (state.isVpnActive) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.label = "AdBlock"
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            tile.subtitle = when {
+                !state.isVpnActive -> "Off"
+                state.blockingEnabled -> "Blocking on"
+                else -> "Blocking paused"
+            }
+        }
         tile.updateTile()
     }
 
@@ -71,5 +78,84 @@ class AdBlockTileService : TileService() {
                 // Tile not placed yet — nothing to refresh.
             }
         }
+
+        /** Refresh the main tile and all three favourite-profile tiles. */
+        fun requestAllUpdates(context: Context) {
+            requestUpdate(context)
+            for (cls in listOf(
+                Fav1TileService::class.java,
+                Fav2TileService::class.java,
+                Fav3TileService::class.java
+            )) {
+                try {
+                    requestListeningState(context, ComponentName(context, cls))
+                } catch (e: Exception) {
+                    // Tile not placed yet — nothing to refresh.
+                }
+            }
+        }
     }
+}
+
+/**
+ * Quick Settings tiles for the three favourite DNS profiles. One tap in
+ * the swipe-down panel switches the active profile — no need to open
+ * the app. The tile for the profile currently in use shows as active.
+ */
+abstract class FavTileService : TileService() {
+
+    abstract val slot: Int
+
+    override fun onStartListening() {
+        super.onStartListening()
+        refreshTile()
+    }
+
+    override fun onClick() {
+        super.onClick()
+        AdBlockRepository.init(applicationContext)
+        val favs = AdBlockRepository.state.value.favouriteProviderIds
+        if (slot in favs.indices) {
+            AdBlockRepository.setActiveProvider(favs[slot])
+        }
+        // If the VPN is running, its notification picks up the new profile.
+        if (AdBlockRepository.state.value.isVpnActive) {
+            val refresh = Intent(this, AdBlockVpnService::class.java).apply {
+                action = AdBlockVpnService.ACTION_REFRESH_NOTIFICATION
+            }
+            startService(refresh)
+        }
+        AdBlockTileService.requestAllUpdates(applicationContext)
+        refreshTile()
+    }
+
+    private fun refreshTile() {
+        val tile = qsTile ?: return
+        AdBlockRepository.init(applicationContext)
+        val state = AdBlockRepository.state.value
+        val favId = state.favouriteProviderIds.getOrElse(slot) { "" }
+        val provider = AdBlockRepository.providerById(favId)
+        tile.label = provider.shortName
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            tile.subtitle = "Favourite ${slot + 1} · DNS"
+        }
+        tile.state = if (state.activeProviderId == favId && state.isVpnActive) {
+            Tile.STATE_ACTIVE
+        } else {
+            Tile.STATE_INACTIVE
+        }
+        tile.updateTile()
+    }
+}
+
+class Fav1TileService : FavTileService() {
+    override val slot: Int = 0
+}
+
+class Fav2TileService : FavTileService() {
+    override val slot: Int = 1
+}
+
+class Fav3TileService : FavTileService() {
+    override val slot: Int = 2
 }

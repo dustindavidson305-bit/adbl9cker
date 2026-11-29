@@ -87,6 +87,32 @@ class AdBlockViewModel : ViewModel() {
         AdBlockRepository.toggleExcludedApp(packageName, excluded)
     }
 
+    fun setBlockingEnabled(context: Context, enabled: Boolean) {
+        AdBlockRepository.setBlockingEnabled(enabled)
+        refreshControls(context)
+    }
+
+    fun setActiveProvider(context: Context, providerId: String) {
+        AdBlockRepository.setActiveProvider(providerId)
+        refreshControls(context)
+    }
+
+    fun setFavouriteProvider(context: Context, slot: Int, providerId: String) {
+        AdBlockRepository.setFavouriteProvider(slot, providerId)
+        refreshControls(context)
+    }
+
+    /** Pushes the new quick-control state to the notification and QS tiles. */
+    private fun refreshControls(context: Context) {
+        com.example.service.AdBlockTileService.requestAllUpdates(context.applicationContext)
+        if (AdBlockRepository.state.value.isVpnActive) {
+            val refresh = Intent(context.applicationContext, AdBlockVpnService::class.java).apply {
+                action = AdBlockVpnService.ACTION_REFRESH_NOTIFICATION
+            }
+            context.applicationContext.startService(refresh)
+        }
+    }
+
     fun setSearchFilter(query: String) {
         _searchFilter.value = query
     }

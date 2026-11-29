@@ -11,7 +11,9 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import android.widget.RemoteViews
 import com.example.MainActivity
+import com.example.R
 import com.example.data.AdBlockRepository
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -47,6 +49,7 @@ class AdBlockVpnService : VpnService() {
     companion object {
         const val ACTION_START = "com.example.service.START"
         const val ACTION_STOP = "com.example.service.STOP"
+        const val ACTION_REFRESH_NOTIFICATION = "com.example.service.REFRESH_NOTIFICATION"
         private const val CHANNEL_ID = "adblock_vpn_channel"
         private const val NOTIFICATION_ID = 1001
         private const val TAG = "AdBlockVpnService"
@@ -57,7 +60,6 @@ class AdBlockVpnService : VpnService() {
             byteArrayOf(0xfd.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
         private const val VIRTUAL_HOST_V6 = "fd00::2"
 
-        private val UPSTREAM_DNS = listOf("8.8.8.8", "1.1.1.1")
         private const val DNS_PORT = 53
         private const val UPSTREAM_TIMEOUT_MS = 4000
     }
@@ -66,6 +68,17 @@ class AdBlockVpnService : VpnService() {
         if (intent?.action == ACTION_STOP) {
             stopVpn()
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_REFRESH_NOTIFICATION) {
+            if (isRunning) {
+                val manager = getSystemService(NotificationManager::class.java)
+                try {
+                    manager.notify(NOTIFICATION_ID, buildNotification())
+                } catch (e: SecurityException) {
+                    Log.w(TAG, "Could not refresh notification: ${e.message}")
+                }
+            }
+            return START_STICKY
         }
         if (isRunning) {
             return START_STICKY
@@ -77,6 +90,7 @@ class AdBlockVpnService : VpnService() {
 
     private fun startVpn() {
         createNotificationChannel()
+        OffNotification.cancel(applicationContext)
         val notification = buildNotification()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -116,7 +130,7 @@ class AdBlockVpnService : VpnService() {
             if (vpnInterface != null) {
                 isRunning = true
                 AdBlockRepository.setVpnActive(true)
-                AdBlockTileService.requestUpdate(applicationContext)
+                AdBlockTileService.requestAllUpdates(applicationContext)
                 vpnThread = Thread({ runVpnLoop() }, "AdBlockVpnThread").apply { start() }
                 Log.i(TAG, "AdBlock DNS filter established")
             } else {
@@ -226,7 +240,13 @@ class AdBlockVpnService : VpnService() {
             return
         }
 
-        val (isBlocked, category) = AdBlockRepository.isDomainBlocked(domain)
+        val (isBlocked, category) = if (AdBlockRepository.isBlockingEnabled()) {
+            AdBlockRepository.isDomainBlocked(domain)
+        } else {
+            // Blocking paused from the notification / tile: pass everything
+            // through unfiltered, but still count the query.
+            Pair(false, null)
+        }
         AdBlockRepository.recordQuery(domain, isBlocked, category)
 
         if (isBlocked) {
@@ -239,7 +259,7 @@ class AdBlockVpnService : VpnService() {
     private fun forwardUpstream(dns: ByteArray, respond: (ByteArray) -> Unit) {
         executor.execute {
             var answered: ByteArray? = null
-            for (server in UPSTREAM_DNS) {
+            for (server in AdBlockRepository.getUpstreamServers()) {
                 try {
                     val socket = DatagramSocket()
                     protect(socket)
@@ -449,9 +469,10 @@ class AdBlockVpnService : VpnService() {
     }
 
     private fun stopVpn() {
+        val wasRunning = isRunning
         isRunning = false
         AdBlockRepository.setVpnActive(false)
-        AdBlockTileService.requestUpdate(applicationContext)
+        AdBlockTileService.requestAllUpdates(applicationContext)
         try {
             vpnThread?.interrupt()
             vpnInterface?.close()
@@ -460,6 +481,10 @@ class AdBlockVpnService : VpnService() {
             Log.e(TAG, "Error closing VPN interface", e)
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
+        if (wasRunning) {
+            // Leave a way back on in the shade: "AdBlock is off — Turn On".
+            OffNotification.post(applicationContext)
+        }
         stopSelf()
     }
 
@@ -489,15 +514,56 @@ class AdBlockVpnService : VpnService() {
             PendingIntent.FLAG_IMMUTABLE
         )
 
-        val stopIntent = Intent(this, AdBlockVpnService::class.java).apply {
-            action = ACTION_STOP
-        }
-        val stopPendingIntent = PendingIntent.getService(
-            this,
-            1,
-            stopIntent,
-            PendingIntent.FLAG_IMMUTABLE
+        val state = AdBlockRepository.state.value
+        val blocking = state.blockingEnabled
+        val provider = AdBlockRepository.activeProvider()
+        val favs = state.favouriteProviderIds
+
+        // Expanded control panel: VPN on/off, blocking on/off, and one-tap
+        // switching between the three favourite DNS profiles.
+        val views = RemoteViews(packageName, R.layout.notification_controls)
+        views.setTextViewText(
+            R.id.notif_title,
+            if (blocking) "AdBlock Shield Active" else "AdBlock — Blocking Paused"
         )
+        views.setTextViewText(
+            R.id.notif_status,
+            if (blocking) {
+                "Blocking ads & trackers · DNS: ${provider.name}"
+            } else {
+                "VPN up, passing everything through · DNS: ${provider.name}"
+            }
+        )
+        views.setTextViewText(R.id.btn_blocking_toggle, if (blocking) "Blocking: On" else "Blocking: Off")
+        views.setOnClickPendingIntent(
+            R.id.btn_vpn_toggle,
+            NotificationControlReceiver.pendingIntent(
+                this, NotificationControlReceiver.ACTION_TURN_OFF, 31
+            )
+        )
+        views.setOnClickPendingIntent(
+            R.id.btn_blocking_toggle,
+            NotificationControlReceiver.pendingIntent(
+                this, NotificationControlReceiver.ACTION_TOGGLE_BLOCKING, 32
+            )
+        )
+        val favButtons = listOf(R.id.btn_fav1, R.id.btn_fav2, R.id.btn_fav3)
+        for (slot in 0..2) {
+            val fav = AdBlockRepository.providerById(
+                favs.getOrElse(slot) { AdBlockRepository.PROVIDERS[0].id }
+            )
+            val isActive = fav.id == provider.id
+            views.setTextViewText(
+                favButtons[slot],
+                if (isActive) "● ${fav.shortName}" else fav.shortName
+            )
+            views.setOnClickPendingIntent(
+                favButtons[slot],
+                NotificationControlReceiver.pendingIntent(
+                    this, NotificationControlReceiver.ACTION_SET_FAVOURITE, 33 + slot, slot
+                )
+            )
+        }
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
@@ -506,18 +572,13 @@ class AdBlockVpnService : VpnService() {
             Notification.Builder(this)
         }
 
-        builder.setContentTitle("AdBlock Shield Active")
-            .setContentText("Protecting games & apps from ads and trackers")
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+        builder.setContentTitle(if (blocking) "AdBlock Shield Active" else "AdBlock — Blocking Paused")
+            .setContentText("DNS: ${provider.name} · pull down for controls")
+            .setSmallIcon(R.drawable.ic_tile_shield)
             .setContentIntent(openAppPendingIntent)
             .setOngoing(true)
-            .addAction(
-                Notification.Action.Builder(
-                    null,
-                    "Turn Off",
-                    stopPendingIntent
-                ).build()
-            )
+            .setCustomBigContentView(views)
+            .setStyle(Notification.DecoratedCustomViewStyle())
 
         return builder.build()
     }

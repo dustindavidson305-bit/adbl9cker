@@ -3,5 +3,8 @@
     <string name="shortcut_toggle_short">Toggle blocker</string>
     <string name="shortcut_toggle_long">Turn AdBlock on or off</string>
     <string name="tile_label">AdBlock</string>
+    <string name="tile_fav1_label">Fav 1 DNS</string>
+    <string name="tile_fav2_label">Fav 2 DNS</string>
+    <string name="tile_fav3_label">Fav 3 DNS</string>
 </resources>
 

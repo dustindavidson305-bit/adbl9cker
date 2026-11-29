@@ -38,13 +38,20 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,6 +86,9 @@ fun DashboardScreen(
     onToggleVpn: () -> Unit,
     onRunTest: (String) -> Unit,
     onNavigateToLogs: () -> Unit,
+    onSetBlockingEnabled: (Boolean) -> Unit = {},
+    onSetActiveProvider: (String) -> Unit = {},
+    onSetFavourite: (Int, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
@@ -270,6 +280,165 @@ fun DashboardScreen(
         }
 
         Spacer(modifier = Modifier.height(24.dp))
+
+        // Quick Controls: blocking switch, current DNS profile, favourites
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("quick_controls_card"),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = CardBackground),
+            border = BorderStroke(1.dp, CardBorder)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = CyanPrimary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Quick Controls",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Same controls live in the pull-down notification & tiles",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Slate400
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Blocking on/off — VPN stays up either way
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Blocking",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White
+                        )
+                        Text(
+                            text = if (state.blockingEnabled) {
+                                "Ads & trackers are being blocked"
+                            } else {
+                                "Paused — VPN stays up, everything passes through"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Slate400
+                        )
+                    }
+                    Switch(
+                        checked = state.blockingEnabled,
+                        onCheckedChange = { onSetBlockingEnabled(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = EmeraldShield,
+                            uncheckedThumbColor = Slate400,
+                            uncheckedTrackColor = Slate800
+                        ),
+                        modifier = Modifier.testTag("switch_blocking")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                val activeProvider = com.example.data.AdBlockRepository.providerById(state.activeProviderId)
+                Text(
+                    text = "DNS profile in use: ${activeProvider.name}",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = CyanPrimary
+                )
+                Text(
+                    text = activeProvider.blurb,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Slate400
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Three favourite slots
+                for (slot in 0..2) {
+                    val favId = state.favouriteProviderIds.getOrElse(slot) { activeProvider.id }
+                    val favProvider = com.example.data.AdBlockRepository.providerById(favId)
+                    var menuOpen by remember(slot) { mutableStateOf(false) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Favourite ${slot + 1}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box {
+                            OutlinedButton(
+                                onClick = { menuOpen = true },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, CyanAccent),
+                                modifier = Modifier.testTag("btn_fav_$slot")
+                            ) {
+                                Text(favProvider.shortName, color = CyanPrimary, fontSize = 13.sp)
+                            }
+                            DropdownMenu(
+                                expanded = menuOpen,
+                                onDismissRequest = { menuOpen = false }
+                            ) {
+                                com.example.data.AdBlockRepository.PROVIDERS.forEach { provider ->
+                                    DropdownMenuItem(
+                                        text = { Text(provider.name) },
+                                        onClick = {
+                                            onSetFavourite(slot, provider.id)
+                                            menuOpen = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = { onSetActiveProvider(favId) },
+                            enabled = favId != state.activeProviderId,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, CardBorder)
+                        ) {
+                            Text(
+                                if (favId == state.activeProviderId) "In use" else "Use now",
+                                color = Slate400,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = "Profiles change which DNS resolver answers — this app has no remote servers, so profiles don't change your location or IP.",
+                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp),
+                    color = Slate600
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
 
         // Quick Simulation & Ad Blocker Test Section
         Card(

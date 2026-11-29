@@ -22,10 +22,113 @@ data class AdBlockState(
     val recentLogs: List<DnsQueryLog> = emptyList(),
     val blocklistSize: Int = 0,
     /** Apps the user excluded: their traffic bypasses the VPN tunnel entirely. */
-    val excludedApps: Set<String> = emptySet()
+    val excludedApps: Set<String> = emptySet(),
+    /** When false, the VPN stays up but every query is passed through unfiltered. */
+    val blockingEnabled: Boolean = true,
+    /** Id of the DnsProvider currently used as the upstream resolver. */
+    val activeProviderId: String = "shield",
+    /** Exactly three favourite provider ids, switchable from the notification / QS tiles. */
+    val favouriteProviderIds: List<String> = listOf("cloudflare", "adguard", "mullvad")
+)
+
+/**
+ * An upstream DNS resolver profile. Switching profiles changes which
+ * resolver answers allowed queries — it does NOT route traffic through
+ * another country (this app has no remote servers at all).
+ */
+data class DnsProvider(
+    val id: String,
+    val name: String,
+    val shortName: String,
+    val primary: String,
+    val secondary: String,
+    val blurb: String
 )
 
 object AdBlockRepository {
+
+    val PROVIDERS: List<DnsProvider> = listOf(
+        DnsProvider(
+            "shield", "Shield Default", "Shield",
+            "8.8.8.8", "1.1.1.1",
+            "Google first, Cloudflare backup — the original setup"
+        ),
+        DnsProvider(
+            "cloudflare", "Cloudflare", "Cloudflare",
+            "1.1.1.1", "1.0.0.1",
+            "Fast, privacy-focused, no filtering of its own"
+        ),
+        DnsProvider(
+            "google", "Google", "Google",
+            "8.8.8.8", "8.8.4.4",
+            "Google Public DNS, no filtering of its own"
+        ),
+        DnsProvider(
+            "adguard", "AdGuard", "AdGuard",
+            "94.140.14.14", "94.140.15.15",
+            "AdGuard's servers block ads/trackers upstream too — double layer"
+        ),
+        DnsProvider(
+            "mullvad", "Mullvad", "Mullvad",
+            "194.242.2.4", "194.242.2.5",
+            "Mullvad's public DNS, no logging, no filtering of its own"
+        ),
+        DnsProvider(
+            "quad9", "Quad9", "Quad9",
+            "9.9.9.9", "149.112.112.112",
+            "Blocks known malware/phishing domains upstream"
+        ),
+        DnsProvider(
+            "cleanbrowsing", "CleanBrowsing", "CleanBrowsing",
+            "185.228.168.9", "185.228.169.9",
+            "Family filter — blocks adult content upstream as well"
+        )
+    )
+
+    fun providerById(id: String): DnsProvider =
+        PROVIDERS.firstOrNull { it.id == id } ?: PROVIDERS[0]
+
+    fun activeProvider(): DnsProvider = providerById(_state.value.activeProviderId)
+
+    /** Upstream servers the VPN forwards allowed queries to, in order. */
+    fun getUpstreamServers(): List<String> {
+        val p = activeProvider()
+        return listOf(p.primary, p.secondary)
+    }
+
+    fun isBlockingEnabled(): Boolean = _state.value.blockingEnabled
+
+    fun setBlockingEnabled(enabled: Boolean) {
+        _state.update { it.copy(blockingEnabled = enabled) }
+        persistQuick()
+    }
+
+    fun setActiveProvider(providerId: String) {
+        if (PROVIDERS.none { it.id == providerId }) return
+        _state.update { it.copy(activeProviderId = providerId) }
+        persistQuick()
+    }
+
+    fun setFavouriteProvider(slot: Int, providerId: String) {
+        if (slot !in 0..2 || PROVIDERS.none { it.id == providerId }) return
+        _state.update { current ->
+            val favs = current.favouriteProviderIds.toMutableList()
+            while (favs.size < 3) favs.add(PROVIDERS[0].id)
+            favs[slot] = providerId
+            current.copy(favouriteProviderIds = favs)
+        }
+        persistQuick()
+    }
+
+    private fun persistQuick() {
+        val sp = prefs ?: return
+        val current = _state.value
+        sp.edit()
+            .putBoolean(KEY_BLOCKING_ENABLED, current.blockingEnabled)
+            .putString(KEY_ACTIVE_PROVIDER, current.activeProviderId)
+            .putString(KEY_FAVOURITES, current.favouriteProviderIds.joinToString(","))
+            .apply()
+    }
 
     private val defaultCategories = listOf(
         FilterCategory(
@@ -133,6 +236,9 @@ object AdBlockRepository {
     private const val KEY_WHITELISTED = "whitelisted"
     private const val KEY_DISABLED_CATEGORIES = "disabled_categories"
     private const val KEY_EXCLUDED_APPS = "excluded_apps"
+    private const val KEY_BLOCKING_ENABLED = "blocking_enabled"
+    private const val KEY_ACTIVE_PROVIDER = "active_provider"
+    private const val KEY_FAVOURITES = "favourite_providers"
     private const val BLOCKLIST_ASSET = "blocklist.txt"
 
     @Volatile
@@ -163,12 +269,21 @@ object AdBlockRepository {
         val savedWhitelist = sp.getStringSet(KEY_WHITELISTED, emptySet()) ?: emptySet()
         val disabledCats = sp.getStringSet(KEY_DISABLED_CATEGORIES, emptySet()) ?: emptySet()
         val savedExcluded = sp.getStringSet(KEY_EXCLUDED_APPS, emptySet()) ?: emptySet()
+        val savedBlocking = sp.getBoolean(KEY_BLOCKING_ENABLED, true)
+        val savedProvider = sp.getString(KEY_ACTIVE_PROVIDER, "shield") ?: "shield"
+        val savedFavs = (sp.getString(KEY_FAVOURITES, null) ?: "")
+            .split(",")
+            .map { it.trim() }
+            .filter { id -> PROVIDERS.any { it.id == id } }
 
         _state.update { current ->
             current.copy(
                 customBlockedDomains = savedBlocked.toSet(),
                 whitelistedDomains = savedWhitelist.toSet(),
                 excludedApps = savedExcluded.toSet(),
+                blockingEnabled = savedBlocking,
+                activeProviderId = if (PROVIDERS.any { it.id == savedProvider }) savedProvider else "shield",
+                favouriteProviderIds = if (savedFavs.size == 3) savedFavs else current.favouriteProviderIds,
                 categories = current.categories.map { cat ->
                     if (cat.id in disabledCats) cat.copy(isEnabled = false) else cat
                 }

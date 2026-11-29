@@ -366,7 +366,10 @@ fun AdBlockMainApp(viewModel: AdBlockViewModel, launchToggle: Boolean = false) {
                     state = uiState,
                     onToggleVpn = { handleToggleVpn() },
                     onRunTest = { domain -> viewModel.runAdBlockTest(domain) },
-                    onNavigateToLogs = { selectedTab = 2 }
+                    onNavigateToLogs = { selectedTab = 2 },
+                    onSetBlockingEnabled = { enabled -> viewModel.setBlockingEnabled(context, enabled) },
+                    onSetActiveProvider = { id -> viewModel.setActiveProvider(context, id) },
+                    onSetFavourite = { slot, id -> viewModel.setFavouriteProvider(context, slot, id) }
                 )
                 1 -> CategoriesScreen(
                     categories = uiState.categories,
@@ -431,6 +434,7 @@ fun AdBlockMainApp(viewModel: AdBlockViewModel, launchToggle: Boolean = false) {
                                 "• Silent Mode (Filters tab): Android's built-in Private DNS blocks ads system-wide with no VPN at all — no VPN icon, nothing for apps to detect.\n" +
                                 "• Stealth exclusions (Filters tab): excluded apps bypass the tunnel entirely, so they never see a VPN. They also aren't filtered.\n" +
                                 "• Quick toggle: add the AdBlock tile to your Quick Settings panel, or long-press the app icon and tap 'Toggle blocker'.\n" +
+                                "• Pull-down controls: the AdBlock notification has buttons for VPN on/off and blocking on/off, plus one-tap switching between your three favourite DNS profiles. Add the three Favourite tiles to Quick Settings for the same switching there. Profiles change the DNS resolver only — there are no remote VPN servers, so they don't change your location.\n" +
                                 "• Android 15 Compliant: Declares foregroundServiceType='specialUse' with full system exemption compliance.",
                         style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
                         color = Slate400
